@@ -26,7 +26,7 @@ RUN dnf config-manager \
 
 ################################################################################
 
-RUN dnf install -y greenboot greenboot-default-health-checks && \
+RUN dnf install -y greenboot greenboot-default-health-checks tmux && \
     dnf clean all
 
 COPY files/ /
