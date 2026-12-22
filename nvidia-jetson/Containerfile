@@ -1,0 +1,90 @@
+FROM registry.redhat.io/nvidia/nvidia-jetpack-for-rhel10:7.2.1_6.12.0-211.72.1_110226170017
+
+ARG BASE_IMAGE_RELEASE='10'
+ARG RHEM_RELEASE='1.4'
+
+
+################################################################################
+# Additional packages
+
+RUN dnf config-manager \
+        --set-enabled rhel-${BASE_IMAGE_RELEASE}-for-$(arch)-extensions-rpms && \
+    dnf -y install \
+            fuse-overlayfs \
+            NetworkManager-wifi \
+            curl \
+            stress-ng \
+            tmux \
+            python3-pip \
+            git && \
+    dnf -y clean all
+
+# nvidia-container-tools
+RUN curl -s -L https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo | tee /etc/yum.repos.d/nvidia-container-toolkit.repo && \
+    dnf config-manager --enable nvidia-container-toolkit-experimental && \
+    export NVIDIA_CONTAINER_TOOLKIT_VERSION=1.20.1-1 && \
+    dnf install -y \
+      nvidia-container-toolkit-${NVIDIA_CONTAINER_TOOLKIT_VERSION} \
+      nvidia-container-toolkit-base-${NVIDIA_CONTAINER_TOOLKIT_VERSION} \
+      libnvidia-container-tools-${NVIDIA_CONTAINER_TOOLKIT_VERSION} \
+      libnvidia-container1-${NVIDIA_CONTAINER_TOOLKIT_VERSION} && \
+    dnf -y clean all
+
+# Create the GPU group to access the GPU
+RUN groupadd -r -g 1980 gpu
+   
+### Copy files
+COPY files/ /
+
+RUN chmod -R 600 /etc/NetworkManager/system-connections/ && \
+    chmod +x /usr/local/bin/* && \
+    systemctl enable first-boot.service && \
+    systemctl enable tegra-dev-perms.service && \
+    chmod 755 /usr/lib/greenboot/check/required.d/*.sh \
+              /usr/lib/greenboot/check/wanted.d/*.sh \
+              /usr/lib/greenboot/red.d/*.sh
+    
+
+### JETSON MAXN_SUPER BY DEFAULT   
+RUN chmod 755 /usr/local/bin/nvpmodel-maxn-super.sh && \
+    systemctl enable nvpmodel-maxn-super.service
+
+### Install jtop
+RUN pip3 install -U jetson-stats && \
+    jtop --install-service && \
+    ln -s /var/lib/jtop /usr/local/jtop
+
+
+################################################################################
+#################    FORCE GREENBOOT FAILURE   #################################
+################################################################################
+#
+# This is to demo auto-rollback based on greenboot script failures (/usr/lib/greenboot)
+
+# Fails required
+#RUN touch /usr/lib/greenboot-demo/fail-required
+
+# Fails wanted
+#RUN then touch /usr/lib/greenboot-demo/fail-wanted
+
+
+################################################################################
+#Red Hat Edge Manager
+#################################################################################
+#
+RUN dnf config-manager \
+        --set-enabled edge-manager-${RHEM_RELEASE}-for-rhel-${BASE_IMAGE_RELEASE}-$(uname -m)-rpms && \
+    dnf -y install flightctl-agent flightctl-cli && \
+    dnf -y clean all && \
+    systemctl enable flightctl-agent.service && \
+    systemctl mask bootc-fetch-apply-updates.timer && \
+    mkdir -p /usr/lib/flightctl/custom-info.d && \
+    chmod +x /usr/lib/flightctl/custom-info.d/*
+
+### Optional: To enable podman-compose application support, uncomment below
+RUN dnf -y install https://dl.fedoraproject.org/pub/epel/epel-release-latest-${BASE_IMAGE_RELEASE}.noarch.rpm && \
+    dnf -y install podman-compose && \
+    dnf -y clean all && \
+    rm -rf /var/{cache,log} /var/lib/{dnf,rhsm} && \
+    systemctl enable podman.service
+
