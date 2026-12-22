@@ -68,23 +68,4 @@ RUN pip3 install -U jetson-stats && \
 #RUN then touch /usr/lib/greenboot-demo/fail-wanted
 
 
-################################################################################
-#Red Hat Edge Manager
-#################################################################################
-#
-RUN dnf config-manager \
-        --set-enabled edge-manager-${RHEM_RELEASE}-for-rhel-${BASE_IMAGE_RELEASE}-$(uname -m)-rpms && \
-    dnf -y install flightctl-agent flightctl-cli && \
-    dnf -y clean all && \
-    systemctl enable flightctl-agent.service && \
-    systemctl mask bootc-fetch-apply-updates.timer && \
-    mkdir -p /usr/lib/flightctl/custom-info.d && \
-    chmod +x /usr/lib/flightctl/custom-info.d/*
-
-### Optional: To enable podman-compose application support, uncomment below
-RUN dnf -y install https://dl.fedoraproject.org/pub/epel/epel-release-latest-${BASE_IMAGE_RELEASE}.noarch.rpm && \
-    dnf -y install podman-compose && \
-    dnf -y clean all && \
-    rm -rf /var/{cache,log} /var/lib/{dnf,rhsm} && \
-    systemctl enable podman.service
 
