@@ -1,0 +1,7 @@
+[Unit]
+Description=Rebuild video device list for the camera-capture container
+# Started on demand by udev (99-camera-quadlet-refresh.rules). No [Install] needed.
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/camera-quadlet-refresh-user.sh

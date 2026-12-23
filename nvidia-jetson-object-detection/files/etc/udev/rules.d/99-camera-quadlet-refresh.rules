@@ -1,0 +1,3 @@
+# When a video device appears or disappears, rebuild the device list of the
+# camera-capture container and restart it (see camera-quadlet-refresh.sh).
+ACTION=="add|remove", SUBSYSTEM=="video4linux", RUN+="/usr/bin/systemctl --no-block start camera-quadlet-refresh.service"

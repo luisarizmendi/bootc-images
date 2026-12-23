@@ -1,0 +1,4 @@
+# Disable USB autosuspend for any UVC (video class) camera.
+# Fires on the video interface and changes the parent USB device's power settings.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", ATTR{bInterfaceClass}=="0e", \
+  RUN+="/bin/sh -c 'echo -1 > /sys%p/../power/autosuspend; echo on > /sys%p/../power/control'"
