@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Choose the fields to return, in the desired order.
+# Available fields:
+# ip, city, region, country, country_code, continent,
+# latitude, longitude, timezone, postal, org, asn
+
+#RETURN_FIELDS=(city region country)
+RETURN_FIELDS=(city)
+
+command -v curl >/dev/null || { echo "ERROR: curl is required" >&2; exit 1; }
+command -v jq   >/dev/null || { echo "ERROR: jq is required (dnf install -y jq)" >&2; exit 1; }
+
+for URL in "https://ipapi.co/json/" "https://ipwho.is/"; do
+  JSON=$(curl -4 -k --connect-timeout 5 --max-time 12 -fsSL "$URL") || continue
+
+  if ! jq -e 'if (.success? == false) then false else (.ip? != null) end' \
+      >/dev/null <<<"$JSON"; then
+    continue
+  fi
+
+  # Normalize data from the supported providers.
+  IP=$(jq -r '.ip // "unknown"' <<<"$JSON")
+  CITY=$(jq -r '.city // "unknown"' <<<"$JSON")
+  REGION=$(jq -r '.region // "unknown"' <<<"$JSON")
+  COUNTRY=$(jq -r '.country_name // .country // "unknown"' <<<"$JSON")
+  COUNTRY_CODE=$(jq -r '.country_code // "unknown"' <<<"$JSON")
+  CONTINENT=$(jq -r '.continent_code // .continent // "unknown"' <<<"$JSON")
+  LATITUDE=$(jq -r '.latitude // "unknown"' <<<"$JSON")
+  LONGITUDE=$(jq -r '.longitude // "unknown"' <<<"$JSON")
+  TIMEZONE=$(jq -r '.timezone // "unknown"' <<<"$JSON")
+  POSTAL=$(jq -r '.postal // .postal_code // "unknown"' <<<"$JSON")
+  ORG=$(jq -r '.org // .connection.isp // "unknown"' <<<"$JSON")
+  ASN=$(jq -r '.asn // .connection.asn // "unknown"' <<<"$JSON")
+
+  # Map field names to their values.
+  declare -A LOCATION=(
+    [ip]="$IP"
+    [city]="$CITY"
+    [region]="$REGION"
+    [country]="$COUNTRY"
+    [country_code]="$COUNTRY_CODE"
+    [continent]="$CONTINENT"
+    [latitude]="$LATITUDE"
+    [longitude]="$LONGITUDE"
+    [timezone]="$TIMEZONE"
+    [postal]="$POSTAL"
+    [org]="$ORG"
+    [asn]="$ASN"
+  )
+
+  RESULT=()
+  for FIELD in "${RETURN_FIELDS[@]}"; do
+    if [[ -v "LOCATION[$FIELD]" ]]; then
+      RESULT+=("${LOCATION[$FIELD]// /_}")
+    else
+      echo "ERROR: unsupported return field: $FIELD" >&2
+      exit 1
+    fi
+  done
+
+  (IFS=' '; echo "${RESULT[*]}")
+  exit 0
+done
+
+echo "ERROR: unable to determine the approximate location" >&2
+exit 1

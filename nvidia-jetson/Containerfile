@@ -68,4 +68,46 @@ RUN pip3 install -U jetson-stats && \
 #RUN then touch /usr/lib/greenboot-demo/fail-wanted
 
 
+################################################################################
+#Red Hat Edge Manager
+#################################################################################
+#
+RUN dnf config-manager \
+        --set-enabled edge-manager-${RHEM_RELEASE}-for-rhel-${BASE_IMAGE_RELEASE}-$(uname -m)-rpms && \
+    dnf -y install flightctl-agent flightctl-cli && \
+    dnf -y clean all && \
+    systemctl enable flightctl-agent.service && \
+    systemctl mask bootc-fetch-apply-updates.timer && \
+    mkdir -p /usr/lib/flightctl/custom-info.d && \
+    chmod +x /usr/lib/flightctl/custom-info.d/*
+
+### Optional: To enable podman-compose application support, uncomment below
+RUN dnf -y install https://dl.fedoraproject.org/pub/epel/epel-release-latest-${BASE_IMAGE_RELEASE}.noarch.rpm && \
+    dnf -y install podman-compose && \
+    dnf -y clean all && \
+    rm -rf /var/{cache,log} /var/lib/{dnf,rhsm} && \
+    systemctl enable podman.service
+
+
+## RHEM Telemetry
+# Install OpenTelemetry Collector
+RUN dnf -y install opentelemetry-collector && \
+    dnf -y clean all && \
+    systemctl enable otelcol.service
+
+# Extract telemetry endpoint and CA certificate from config.yaml
+RUN TELEMETRY_ENDPOINT=$(grep 'server:' /etc/flightctl/config.yaml | \
+      sed 's/.*server: *https:\/\///' | \
+      sed 's/agent-api\./telemetry./') && \
+    if [[ "$TELEMETRY_ENDPOINT" =~ :[0-9]+/?$ ]]; then \
+        TELEMETRY_ENDPOINT="${TELEMETRY_ENDPOINT%:*}:4317"; \
+    else \
+        TELEMETRY_ENDPOINT="${TELEMETRY_ENDPOINT%/}:443"; \
+    fi && \
+    mkdir -p /etc/otelcol/certs && \
+    grep 'certificate-authority-data:' /etc/flightctl/config.yaml | \
+      sed 's/.*certificate-authority-data: *//' | \
+      base64 -d > /etc/otelcol/certs/ca.crt && \
+    mkdir -p /etc/otelcol && \
+    echo "TELEMETRY_ENDPOINT=${TELEMETRY_ENDPOINT}" > /etc/otelcol/otelcol.env
 

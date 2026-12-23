@@ -1,0 +1,14 @@
+[Unit]
+Description=OpenTelemetry Collector
+After=network-online.target flightctl-agent.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/otelcol/otelcol.env
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 120); do [ -s /etc/otelcol/certs/otel.crt ] && [ -s /etc/otelcol/certs/otel.key ] && exit 0; sleep 1; done; exit 1'
+ExecStart=/usr/bin/opentelemetry-collector --config=/etc/otelcol/config.yaml
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

@@ -110,6 +110,6 @@ user --name=admin --password="$6$/7rTITXmb1xpkB52$1L6xl53aTMayMIqhdxh6VxLGguy2CU
 rootpw --lock
 
 #bootc --source-imgref=containers-storage:ghcr.io/luisarizmendi/bootc-nvidia-jetson:latest-arm64 --target-imgref=ghcr.io/luisarizmendi/bootc-nvidia-jetson:latest
-bootc --source-imgref=registry:ghcr.io/luisarizmendi/bootc-nvidia-jetson:latest --target-imgref=ghcr.io/luisarizmendi/bootc-nvidia-jetson:latest
+bootc --source-imgref=registry:ghcr.io/luisarizmendi/bootc-rhnvidiael-jetson:latest --target-imgref=ghcr.io/luisarizmendi/bootc-nvidia-jetson:latest
 
 reboot

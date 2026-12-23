@@ -1,0 +1,53 @@
+receivers:
+  hostmetrics:
+    collection_interval: 10s
+    scrapers:
+      cpu: {}
+      memory: {}
+      load: {}
+      disk: {}
+      network:
+        # Keep host interfaces; omit short-lived Podman/CNI peer interfaces.
+        exclude:
+          match_type: regexp
+          interfaces:
+            - ^veth.*$
+            - ^cni.*$
+      paging: {}
+      processes: {}
+      process:
+        # Ignore executable lookup errors for kernel threads.
+        mute_process_exe_error: true
+        # Ignore user lookup errors for container users.
+        mute_process_user_error: true
+        # Skip short-lived processes.
+        scrape_process_delay: 5s
+      system: {}
+      filesystem:
+        # Do not publish transient kernel or container-overlay filesystems.
+        exclude_mount_points:
+          match_type: regexp
+          mount_points:
+            - ^/proc(/.*)?$
+            - ^/sys(/.*)?$
+            - ^/run(/.*)?$
+            - ^/dev(/.*)?$
+            - ^/var/lib/containers/storage/overlay(/.*)?$
+        metrics:
+          # Disabled by default; useful for threshold-based disk alerts.
+          system.filesystem.utilization:
+            enabled: true
+
+exporters:
+  otlp:
+    endpoint: ${TELEMETRY_ENDPOINT}
+    tls:
+      ca_file: /etc/otelcol/certs/ca.crt
+      cert_file: /etc/otelcol/certs/otel.crt
+      key_file: /etc/otelcol/certs/otel.key
+
+service:
+  pipelines:
+    metrics:
+      receivers: [hostmetrics]
+      exporters: [otlp]
