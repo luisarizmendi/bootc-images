@@ -3,7 +3,6 @@ FROM registry.redhat.io/nvidia/nvidia-jetpack-for-rhel10:7.2.1_6.12.0-211.72.1_1
 ARG BASE_IMAGE_RELEASE='10'
 ARG RHEM_RELEASE='1.4'
 
-
 ################################################################################
 # Additional packages
 
