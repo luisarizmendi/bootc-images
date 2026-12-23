@@ -1,297 +1,144 @@
 #!/bin/bash
 set -euo pipefail
 
-# get-files.sh - Download files from multiple sources based on configuration
-# Usage: get-files.sh [config-file]
-
-VERSION="1.0.0"
-DEFAULT_CONFIG="/etc/get-files/config.yaml"
-CONFIG_FILE="${1:-$DEFAULT_CONFIG}"
-LOG_ENABLED="${LOG_ENABLED:-1}"
-
-# Colors for output
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-NC='\033[0m' # No Color
-
-# Logging function
+config=${1:-/etc/get-files/config.yaml}
 log() {
-    local level="$1"
-    shift
-    if [[ "$LOG_ENABLED" == "1" ]]; then
-        echo -e "[$(date +'%Y-%m-%d %H:%M:%S')] ${level}: $*" >&2
+    if [[ ${LOG_ENABLED:-1} == 1 ]]; then
+        printf '[%(%F %T)T] %s\n' -1 "$*" >&2
     fi
 }
 
-log_info() { log "${GREEN}INFO${NC}" "$@"; }
-log_warn() { log "${YELLOW}WARN${NC}" "$@"; }
-log_error() { log "${RED}ERROR${NC}" "$@"; }
+log "get-files.sh 1.0.1"
+if [[ ! -f $config ]]; then
+    log "Configuration file not found: $config"
+    exit 0
+fi
+for cmd in python3 curl; do
+    command -v "$cmd" >/dev/null || { echo "Missing $cmd" >&2; exit 1; }
+done
+python3 -c 'import yaml' || { echo "Install python3-pyyaml" >&2; exit 1; }
 
-# Check if required commands are available
-check_requirements() {
-    local missing=0
-    
-    if ! command -v curl &> /dev/null; then
-        log_error "curl is not installed"
-        missing=1
+records=$(mktemp)
+trap 'rm -f -- "$records"' EXIT
+
+# Validate the complete configuration before making changes.
+# NUL separators preserve spaces, quotes and newlines without shell evaluation.
+python3 - "$config" > "$records" <<'PY'
+import sys
+import yaml
+
+class Loader(yaml.SafeLoader):
+    pass
+
+# Keep numeric literals such as 0644 and numeric owner IDs as written.
+Loader.add_constructor("tag:yaml.org,2002:int", Loader.construct_scalar)
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as stream:
+        doc = yaml.load(stream, Loader=Loader)
+    if doc is None:
+        doc = {}
+    if not isinstance(doc, dict):
+        raise ValueError("expected a mapping with a files key")
+    files = doc.get("files")
+    if files is None:
+        files = []
+    if not isinstance(files, list):
+        raise ValueError("files must be a list")
+    for i, entry in enumerate(files):
+        if not isinstance(entry, dict):
+            raise ValueError(f"files[{i}] must be a mapping")
+
+        def field(key, required=False):
+            value = entry.get(key)
+            if value is None:
+                value = ""
+            if not isinstance(value, str) or "\0" in value or (required and not value.strip()):
+                raise ValueError(f"invalid or missing files[{i}].{key}")
+            return value
+
+        kind = field("type", True).lower()
+        if kind not in ("http", "https", "container"):
+            raise ValueError(f"unknown files[{i}].type: {kind}")
+        force = entry.get("force")
+        force = "false" if force is None else str(force).lower()
+        if force not in ("true", "false"):
+            raise ValueError(f"invalid files[{i}].force")
+        values = [kind, field("source", True), field("destination", True),
+                  field("owner"), field("mode"), field("selinux_context"),
+                  field("container_file_path", kind == "container"), force]
+        for value in values:
+            sys.stdout.buffer.write(value.encode() + b"\0")
+except (OSError, ValueError, yaml.YAMLError) as exc:
+    sys.exit(f"Configuration error: {exc}")
+PY
+
+# Each download runs in a subshell so cleanup happens even on failure.
+download() (
+    set -e
+    parent=$(dirname -- "$dest")
+    mkdir -p -- "$parent"
+    work=$(mktemp -d -- "$parent/.get-files.XXXXXXXX")
+    cid=""
+    cleanup() {
+        if [[ -n $cid ]]; then
+            podman rm -f "$cid" >/dev/null || log "WARN: cannot remove $cid"
+        fi
+        rm -rf -- "$work"
+    }
+    trap cleanup EXIT
+    if [[ $kind == container ]]; then
+        command -v podman >/dev/null || { echo "Missing podman" >&2; exit 1; }
+        cid=$(podman create -- "$source")
+        podman cp "$cid:$file_path" "$work/item"
+    else
+        curl -fsSL --proto '=http,https' -o "$work/item" -- "$source"
     fi
-    
-    if ! command -v yq &> /dev/null; then
-        log_error "yq is not installed (required for YAML parsing)"
-        log_error "Install with: sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64 && sudo chmod +x /usr/local/bin/yq"
-        missing=1
-    fi
-    
-    if ! command -v podman &> /dev/null; then
-        log_warn "podman is not installed (required for container registry downloads)"
-    fi
-    
-    if [[ $missing -eq 1 ]]; then
+    if [[ -L $work/item ]]; then
+        echo "Refusing a symbolic link as the extracted item" >&2
         exit 1
     fi
-}
-
-# Download file via HTTP/HTTPS
-download_http() {
-    local source="$1"
-    local destination="$2"
-    local owner="$3"
-    local mode="$4"
-    local selinux_context="$5"
-    local force="$6"
-    
-    # Check if file exists and skip if not forcing
-    if [[ -e "$destination" ]] && [[ "$force" != "true" ]]; then
-        log_info "File already exists, skipping: $destination"
-        return 0
-    fi
-    
-    log_info "Downloading from HTTP(S): $source"
-    
-    # Create destination directory if it doesn't exist
-    local dest_dir=$(dirname "$destination")
-    mkdir -p "$dest_dir"
-    
-    # Download with curl
-    if curl -Lk -o "$destination" "$source"; then
-        log_info "Successfully downloaded to: $destination"
-        
-        # Set ownership if specified
-        if [[ -n "$owner" && "$owner" != "null" ]]; then
-            chown "$owner" "$destination" || log_warn "Failed to set ownership to $owner"
-        fi
-        
-        # Set permissions if specified
-        if [[ -n "$mode" && "$mode" != "null" ]]; then
-            chmod "$mode" "$destination" || log_warn "Failed to set permissions to $mode"
-        fi
-        
-        # Set SELinux context if specified and available
-        if [[ -n "$selinux_context" && "$selinux_context" != "null" ]] && command -v chcon &> /dev/null; then
-            if chcon "$selinux_context" "$destination"; then
-                log_info "Set SELinux context to $selinux_context"
-                # Use restorecon to make the context persistent
-                if command -v restorecon &> /dev/null; then
-                    restorecon -v "$destination" || log_warn "restorecon failed, context may not persist"
-                fi
-            else
-                log_warn "Failed to set SELinux context to $selinux_context"
-            fi
-        fi
-        
-        return 0
+    if [[ -d $work/item ]]; then
+        mkdir -p -- "$dest"
+        cp -R -- "$work/item/." "$dest/"
     else
-        log_error "Failed to download from: $source"
-        return 1
+        [[ -f $work/item && ! -d $dest ]] || exit 1
+        # Preserve existing file metadata on overwrite, as in the original.
+        cp -- "$work/item" "$dest"
     fi
-}
+    if [[ -n $owner ]]; then
+        chown -R -- "$owner" "$dest" || log "WARN: chown failed for $dest"
+    fi
+    if [[ -n $mode ]]; then
+        chmod -- "$mode" "$dest" || log "WARN: chmod failed for $dest"
+    fi
+    if [[ -n $context ]]; then
+        chcon -R -- "$context" "$dest" || log "WARN: chcon failed for $dest"
+    fi
+)
 
-# Download file from container registry
-download_container() {
-    local source="$1"
-    local file_path="$2"
-    local destination="$3"
-    local owner="$4"
-    local mode="$5"
-    local selinux_context="$6"
-    local force="$7"
-    
-    # Check if file exists and skip if not forcing
-    if [[ -e "$destination" ]] && [[ "$force" != "true" ]]; then
-        log_info "File already exists, skipping: $destination"
-        return 0
-    fi
-    
-    log_info "Extracting from container: $source"
-    
-    # Create temporary directory
-    local temp_dir=$(mktemp -d)
-    local container_name="temp-get-files-$$-$RANDOM"
-    
-    # Cleanup function
-    cleanup_container() {
-        log_info "Cleaning up temporary container resources"
-        podman rm -f "$container_name" 2>/dev/null || true
-        podman rmi -f "$source" 2>/dev/null || true
-        rm -rf "$temp_dir"
-    }
-    
-    trap cleanup_container EXIT
-    
-    # Create container
-    if ! podman create --name "$container_name" "$source" &>/dev/null; then
-        log_error "Failed to create container from: $source"
-        return 1
-    fi
-    
-    # Copy files from container
-    if ! podman cp "${container_name}:${file_path}" "$temp_dir/" &>/dev/null; then
-        log_error "Failed to copy file from container: $file_path"
-        return 1
-    fi
-    
-    # Extract the actual file from temp directory
-    local extracted_file="${temp_dir}${file_path}"
-    
-    if [[ ! -f "$extracted_file" ]] && [[ ! -d "$extracted_file" ]]; then
-        log_error "File not found in container: $file_path"
-        return 1
-    fi
-    
-    # Create destination directory if it doesn't exist
-    local dest_dir=$(dirname "$destination")
-    mkdir -p "$dest_dir"
-    
-    # Move file to destination
-    if cp -r "$extracted_file" "$destination"; then
-        log_info "Successfully extracted to: $destination"
-        
-        # Set ownership if specified
-        if [[ -n "$owner" && "$owner" != "null" ]]; then
-            chown -R "$owner" "$destination" || log_warn "Failed to set ownership to $owner"
-        fi
-        
-        # Set permissions if specified
-        if [[ -n "$mode" && "$mode" != "null" ]]; then
-            chmod "$mode" "$destination" || log_warn "Failed to set permissions to $mode"
-        fi
-        
-        # Set SELinux context if specified and available
-        if [[ -n "$selinux_context" && "$selinux_context" != "null" ]] && command -v chcon &> /dev/null; then
-            if chcon -R "$selinux_context" "$destination"; then
-                log_info "Set SELinux context to $selinux_context"
-                # Use restorecon to make the context persistent
-                if command -v restorecon &> /dev/null; then
-                    restorecon -Rv "$destination" || log_warn "restorecon failed, context may not persist"
-                fi
-            else
-                log_warn "Failed to set SELinux context to $selinux_context"
-            fi
-        fi
-        
-        cleanup_container
-        trap - EXIT
-        return 0
-    else
-        log_error "Failed to copy file to destination: $destination"
-        return 1
-    fi
-}
-
-# Process a single configuration entry
-process_entry() {
-    local type="$1"
-    local source="$2"
-    local destination="$3"
-    local owner="${4:-}"
-    local mode="${5:-}"
-    local selinux_context="${6:-}"
-    local container_file_path="${7:-}"
-    local force="${8:-false}"
-    
-    case "$type" in
-        http|https|HTTP|HTTPS)
-            download_http "$source" "$destination" "$owner" "$mode" "$selinux_context" "$force"
-            ;;
-        container|CONTAINER)
-            if [[ -z "$container_file_path" || "$container_file_path" == "null" ]]; then
-                log_error "Container file path not specified for: $source"
-                return 1
-            fi
-            download_container "$source" "$container_file_path" "$destination" "$owner" "$mode" "$selinux_context" "$force"
-            ;;
-        *)
-            log_error "Unknown type: $type"
-            return 1
-            ;;
-    esac
-}
-
-# Parse and process YAML configuration file
-parse_config() {
-    local config="$1"
-    
-    if [[ ! -f "$config" ]]; then
-        log_error "Configuration file not found: $config"
-        exit 0
-    fi
-    
-    log_info "Processing configuration file: $config"
-    
-    # Get the number of files in the configuration
-    local file_count=$(yq eval '.files | length' "$config")
-    
-    if [[ "$file_count" == "0" || "$file_count" == "null" ]]; then
-        log_warn "No files defined in configuration"
-        return 0
-    fi
-    
-    local success_count=0
-    local fail_count=0
-    local skipped_count=0
-    
-    # Process each file entry
-    for ((i=0; i<file_count; i++)); do
-        local type=$(yq eval ".files[$i].type" "$config")
-        local source=$(yq eval ".files[$i].source" "$config")
-        local destination=$(yq eval ".files[$i].destination" "$config")
-        local owner=$(yq eval ".files[$i].owner // \"\"" "$config")
-        local mode=$(yq eval ".files[$i].mode // \"\"" "$config")
-        local selinux_context=$(yq eval ".files[$i].selinux_context // \"\"" "$config")
-        local container_file_path=$(yq eval ".files[$i].container_file_path // \"\"" "$config")
-        local force=$(yq eval ".files[$i].force // false" "$config")
-        
-        log_info "Processing entry $((i+1))/$file_count: $type -> $destination"
-        
-        # Check if file exists before processing
-        if [[ -e "$destination" ]] && [[ "$force" != "true" ]]; then
-            log_info "File already exists, skipping: $destination"
-            skipped_count=$((skipped_count + 1))
-            continue
-        fi
-        
-        if process_entry "$type" "$source" "$destination" "$owner" "$mode" "$selinux_context" "$container_file_path" "$force"; then
-            success_count=$((success_count + 1))
-        else
-            fail_count=$((fail_count + 1))
-        fi
+ok=0 failed=0 skipped=0
+while IFS= read -r -d '' kind; do
+    for key in source dest owner mode context file_path force; do
+        IFS= read -r -d '' "$key"
     done
-    
-    log_info "Processing complete: $success_count succeeded, $fail_count failed, $skipped_count skipped"
-    
-    if [[ $fail_count -gt 0 ]]; then
-        return 1
+    if [[ -e $dest && $force != true ]]; then
+        log "Skipping existing $dest"
+        skipped=$((skipped+1))
+        continue
     fi
-    return 0
-}
-
-# Main execution
-main() {
-    log_info "get-files.sh version $VERSION"
-    
-    check_requirements
-    parse_config "$CONFIG_FILE"
-}
-
-main "$@"
+    log "Downloading $kind entry to $dest"
+    # Keep errexit active inside download while collecting its exit status.
+    set +e
+    download </dev/null
+    status=$?
+    set -e
+    if (( status == 0 )); then
+        ok=$((ok+1))
+    else
+        log "ERROR: failed to download $dest"
+        failed=$((failed+1))
+    fi
+done < "$records"
+log "Complete: $ok succeeded, $failed failed, $skipped skipped"
+(( failed == 0 ))

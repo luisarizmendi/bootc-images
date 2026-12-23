@@ -14,7 +14,6 @@ RUN dnf config-manager \
             NetworkManager-wifi \
             curl \
             stress-ng \
-            yq \
             tmux \
             python3-pip \
             git && \
