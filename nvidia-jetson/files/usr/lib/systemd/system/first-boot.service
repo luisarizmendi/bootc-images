@@ -1,16 +1,20 @@
 [Unit]
 Description=Configure device on first boot
-After=network-online.target
 Wants=network-online.target
+After=network-online.target
+Before=flightctl-agent.service
 ConditionPathExists=!/var/lib/firstboot.done
-StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/local/bin/first-boot.sh
-Restart=on-failure
-RestartSec=60
+TimeoutStartSec=infinity
+
+ExecStart=/bin/bash -c 'until /usr/local/bin/first-boot.sh; do sleep 60; done'
+ExecStartPost=/usr/bin/touch /var/lib/firstboot.done
+
+StandardOutput=journal
+StandardError=journal
 
 [Install]
 WantedBy=multi-user.target
